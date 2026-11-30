@@ -124,10 +124,12 @@ body:has(#ending:not([hidden])) .flight-hud,
 body:has(#liftoff:not([hidden])) .flight-hud,
 body:has(#quiz:not([hidden])) .flight-hud,
 body.need-landscape .flight-hud{display:none!important}
-/* Keep fullscreen on the start/results overlay, and mute on the menu, when HUD siblings are hidden. */
+/* Keep fullscreen on the start/results overlay, and a mute+fullscreen pair
+   at the top right of the menu (mute immediately left of fullscreen).
+   Only the first of that pair gets margin-left:auto; giving it to both
+   would split the leftover space and park mute on the centered title. */
 body:has(#overlay:not([hidden])) #fullscreen,
-body:has(#menu:not([hidden])) #mute,
-body:has(#menu:not([hidden])) #fullscreen{margin-left:auto}
+body:has(#menu:not([hidden])) #mute{margin-left:auto}
 /* Home stays available during the ending and lift-off films so the player can leave. */
 body:has(#ending:not([hidden])) #home,
 body:has(#liftoff:not([hidden])) #home{display:inline-flex!important}
