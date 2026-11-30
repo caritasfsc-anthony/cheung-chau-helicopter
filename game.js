@@ -3,7 +3,7 @@
 function gameEntries(entries) { const result = {}; for (const pair of entries) result[pair[0]] = pair[1]; return result; }
 const LOW_POWER = !!window.GAME_LOW_POWER;
 if (window.__startup) window.__startup('webgl', '正在建立直升機 3D 畫面（' + (LOW_POWER ? '手機省資源' : '標準') + '）', false);
-const GAME_BUILD = window.GAME_BUILD || 's1-20261130-1358';
+const GAME_BUILD = window.GAME_BUILD || 's1-20261130-1410';
 // Diagnostic switches are explicit and independent of map loading/flight logic.
 // showDock restores the obsolete synthetic platform ONLY for identification.
 const renderQuery = new URLSearchParams(location.search);
@@ -2338,7 +2338,10 @@ function beginSectionFlight() {
   const place = selectedPlace();
   const free = !place.mission;
   if (first) {
-    Object.assign(run, { mode: 'flying', next: 0, time: 0, camera: false, explore: free, sessionStarted: true });
+    // Chapter replay also arrives here with sessionStarted false; keep the
+    // chosen section instead of snapping back to chapter 1 (index 0).
+    const next = (typeof isChapterReplay === 'function' && isChapterReplay()) ? (chapterReplay | 0) : 0;
+    Object.assign(run, { mode: 'flying', next: next, time: 0, camera: false, explore: free, sessionStarted: true });
   } else {
     // Keep the shared clock and current section, but always return to the
     // original mission-1 start (south-sea spawn) so later goals are not instant.
@@ -2360,8 +2363,11 @@ function startFlight(explore = false) {
   const place = selectedPlace();
   const free = explore || !place.mission;
   // A full restart (or first takeoff) uses the south-sea spawn and a fresh clock.
+  // Chapter replay uses this same first-takeoff path after LET'S GO, so keep the
+  // replay section (title, quiz, search target and hints) instead of resetting to 0.
   window.__introPendingStart = false;
-  Object.assign(run, { mode: 'flying', next: 0, time: 0, camera: false, explore: free, sessionStarted: !free });
+  const next = (typeof isChapterReplay === 'function' && isChapterReplay()) ? (chapterReplay | 0) : 0;
+  Object.assign(run, { mode: 'flying', next: next, time: 0, camera: false, explore: free, sessionStarted: !free });
   placeCraft(place, free);
   if (byId('marker')) byId('marker').hidden = true;
   if (byId('hint-box')) byId('hint-box').classList.remove('is-near');
