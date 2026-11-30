@@ -3,7 +3,7 @@
 function gameEntries(entries) { const result = {}; for (const pair of entries) result[pair[0]] = pair[1]; return result; }
 const LOW_POWER = !!window.GAME_LOW_POWER;
 if (window.__startup) window.__startup('webgl', '正在建立直升機 3D 畫面（' + (LOW_POWER ? '手機省資源' : '標準') + '）', false);
-const GAME_BUILD = window.GAME_BUILD || 's1-20261127-2036';
+const GAME_BUILD = window.GAME_BUILD || 's1-20261130-1043';
 // Diagnostic switches are explicit and independent of map loading/flight logic.
 // showDock restores the obsolete synthetic platform ONLY for identification.
 const renderQuery = new URLSearchParams(location.search);
@@ -192,7 +192,7 @@ const route = [
   { name: '南氹', lat: 22.2031516, lon: 114.0317132, source: 'https://www.openstreetmap.org/node/3239128609' },
   { name: '東灣仔', lat: 22.216894575413754, lon: 114.03374428205683, agl: 50, source: 'user-adjusted 2026-11-24; near https://www.openstreetmap.org/node/1134027647' },
   { name: '觀音灣（饅頭石）', lat: 22.2087992, lon: 114.0369247, source: 'https://www.openstreetmap.org/way/596846734' },
-  { name: '東南海蝕洞穴', lat: 22.207791650833723, lon: 114.03635604767008, source: 'user 2026-11-27' }
+  { name: '東北海岸石縫', lat: 22.216346024018797, lon: 114.03314907067372, source: 'user 2026-11-30' }
 ].map(point => ({ ...point, ...HK.toXZ(point.lat, point.lon) }));
 const LAST_ROUTE_INDEX = route.length - 1;
 function missionAgl(point) {
@@ -358,7 +358,7 @@ const INTRO_PAGES = [
 ];
 const TUTORIAL_PAGES = [
   { src: 'intro/tutorial-1.jpg', alt: '遊戲教學。一、駕駛直升機接近熱氣球。二、答對三條問題。' },
-  { src: 'intro/tutorial-2.jpg', alt: '遊戲教學。三、左上方會出現失蹤目標的位置提示。四、幻彩出現在附近，請細心搜索。' }
+  { src: 'intro/tutorial-2.jpg', alt: '遊戲教學。三、畫面左上方會顯示失蹤目標的位置提示。四、接近目標時會出現幻彩，請仔細搜索。' }
 ];
 const SECTIONS = [
   {
@@ -399,7 +399,7 @@ const SECTIONS = [
   {
     search: 'intro/s5-search.jpg', found: 'intro/s5-found.jpg', foundPoster: 'intro/s5-found-poster.jpg',
     searchAlt: '尋找小螢銀包　出發吧～認識海岸地貌', foundAlt: '已尋回小螢銀包',
-    character: '小螢銀包', hintWhere: '島的東南邊', hint: '海水侵蝕而成的洞穴',
+    character: '小螢銀包', hintWhere: '長洲東北面', hint: '位於海岸邊的巨大石縫隙',
     bridge: []
   }
 ];
