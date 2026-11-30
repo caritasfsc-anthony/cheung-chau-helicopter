@@ -3,7 +3,7 @@
 function gameEntries(entries) { const result = {}; for (const pair of entries) result[pair[0]] = pair[1]; return result; }
 const LOW_POWER = !!window.GAME_LOW_POWER;
 if (window.__startup) window.__startup('webgl', '正在建立直升機 3D 畫面（' + (LOW_POWER ? '手機省資源' : '標準') + '）', false);
-const GAME_BUILD = window.GAME_BUILD || 's1-20261130-1043';
+const GAME_BUILD = window.GAME_BUILD || 's1-20261130-1128';
 // Diagnostic switches are explicit and independent of map loading/flight logic.
 // showDock restores the obsolete synthetic platform ONLY for identification.
 const renderQuery = new URLSearchParams(location.search);
@@ -560,6 +560,7 @@ function showSearchPage(index) {
 function showFoundPage(index) {
   // The last mission has no post-find still; go straight to the ending film.
   if (index >= LAST_ROUTE_INDEX) {
+    if (typeof onChapterFound === 'function' && onChapterFound(index)) return;
     if (typeof startEndingFromFound === 'function') startEndingFromFound();
     return;
   }
@@ -1584,7 +1585,10 @@ function bindEnding() {
 
 const SAVE_STORAGE_KEY = 'cheung-chau-heli-saves-v1';
 const STORY_SEEN_KEY = 'cheung-chau-heli-seen-story';
+const CHAPTER_UNLOCK_KEY = 'cheung-chau-heli-chapter-unlocks-v1';
 const SAVE_SLOTS = 3;
+const CHAPTER_REPLAY_NAMES = ['莫博士', '金剛仔', '小螢', '斑班長', '小螢銀包'];
+let chapterReplay = null;
 let menuSnapshot = null;
 let menuSlotAction = null;
 let menuConfirmKind = null;
@@ -1677,6 +1681,179 @@ function writeSaveStore(store) {
   } catch (error) {
     return false;
   }
+}
+
+function chapterCount() {
+  return (typeof LAST_ROUTE_INDEX === 'number' ? LAST_ROUTE_INDEX : 4) + 1;
+}
+
+function emptyChapterUnlocks() {
+  const list = [];
+  const n = chapterCount();
+  for (let i = 0; i < n; i++) list[i] = false;
+  return list;
+}
+
+function inferUnlocksFromSaves(slots) {
+  const list = emptyChapterUnlocks();
+  const n = list.length;
+  const rows = Array.isArray(slots) ? slots : [];
+  for (let s = 0; s < rows.length; s++) {
+    const slot = rows[s];
+    if (!slot) continue;
+    const next = Math.max(0, slot.next | 0);
+    const mode = slot.mode;
+    let done = next;
+    if (mode === 'found' || mode === 'ending' || mode === 'ended') done = next + 1;
+    if (mode === 'ending' || mode === 'ended') done = n;
+    for (let i = 0; i < done && i < n; i++) list[i] = true;
+  }
+  return list;
+}
+
+function readChapterUnlocks() {
+  const list = emptyChapterUnlocks();
+  try {
+    const raw = window.localStorage && window.localStorage.getItem(CHAPTER_UNLOCK_KEY);
+    const data = raw ? JSON.parse(raw) : null;
+    const stored = Array.isArray(data && data.unlocked) ? data.unlocked : [];
+    for (let i = 0; i < list.length; i++) list[i] = !!stored[i];
+  } catch (error) {}
+  let inferred = emptyChapterUnlocks();
+  try { inferred = inferUnlocksFromSaves(readSaveStore().slots); }
+  catch (error) {}
+  let changed = false;
+  for (let i = 0; i < list.length; i++) {
+    if (inferred[i] && !list[i]) { list[i] = true; changed = true; }
+  }
+  if (changed) writeChapterUnlocks(list);
+  return list;
+}
+
+function writeChapterUnlocks(list) {
+  try {
+    if (window.localStorage) {
+      window.localStorage.setItem(CHAPTER_UNLOCK_KEY, JSON.stringify({ unlocked: list }));
+    }
+    return true;
+  } catch (error) {
+    return false;
+  }
+}
+
+function hasFinishedChapter(index) {
+  const list = readChapterUnlocks();
+  return !!(list[index]);
+}
+
+function markChapterUnlocked(index) {
+  const i = index | 0;
+  if (i < 0 || i >= chapterCount()) return false;
+  const list = readChapterUnlocks();
+  if (list[i]) return false;
+  list[i] = true;
+  writeChapterUnlocks(list);
+  return true;
+}
+
+function isChapterReplay() {
+  return chapterReplay != null && chapterReplay >= 0;
+}
+
+function setChapterTip(on) {
+  const tip = byId('menu-chapter-tip');
+  if (!tip) return;
+  if (on && !tip.textContent) tip.textContent = '要先完成呢一關才可以再玩';
+  tip.hidden = !on;
+}
+
+function paintLoadPage() {
+  setChapterTip(false);
+  const store = readSaveStore();
+  const slotBtns = typeof document !== 'undefined' && document.querySelectorAll
+    ? document.querySelectorAll('#menu-load-slots .menu-load-slot')
+    : [];
+  slotBtns.forEach(btn => {
+    const index = Number(btn.dataset.slot);
+    const slot = store.slots[index];
+    if (btn.classList && typeof btn.classList.toggle === 'function') btn.classList.toggle('is-empty', !slot);
+    if (slot && slot.savedAt) {
+      btn.textContent = '日期/時間\n' + formatSaveTime(slot.savedAt);
+      btn.disabled = false;
+    } else {
+      btn.textContent = '日期/時間\n空白檔案';
+      btn.disabled = true;
+    }
+  });
+  const unlocked = readChapterUnlocks();
+  const chapterBtns = typeof document !== 'undefined' && document.querySelectorAll
+    ? document.querySelectorAll('#menu .menu-chapter')
+    : [];
+  chapterBtns.forEach(btn => {
+    const index = Number(btn.dataset.chapter);
+    const open = !!unlocked[index];
+    if (btn.classList && typeof btn.classList.toggle === 'function') btn.classList.toggle('is-locked', !open);
+    btn.setAttribute('aria-disabled', open ? 'false' : 'true');
+    const name = CHAPTER_REPLAY_NAMES[index] || ('第' + (index + 1) + '關');
+    btn.setAttribute('aria-label', open ? ('再玩尋找' + name) : (name + '尚未完成，尚未解鎖'));
+  });
+}
+
+function startChapterReplay(index) {
+  const i = index | 0;
+  if (!hasFinishedChapter(i) || i < 0 || i >= chapterCount()) return false;
+  chapterReplay = i;
+  if (typeof closeQuiz === 'function') closeQuiz();
+  if (typeof stopLiftoff === 'function') stopLiftoff({ immediate: true });
+  if (typeof stopFoundFilm === 'function') stopFoundFilm();
+  if (typeof stopEnding === 'function') stopEnding();
+  if (typeof hideBalloon === 'function') hideBalloon();
+  chapterProgress = typeof emptyChapterProgress === 'function' ? emptyChapterProgress() : [];
+  quizDeck = [];
+  quizAsked = 0;
+  quizChapter = 0;
+  quizIntroSeen = false;
+  lastBalloon = null;
+  Object.assign(run, { mode: 'section', next: i, time: 0, camera: false, explore: false, sessionStarted: false });
+  window.__introPendingStart = false;
+  if (byId('marker')) byId('marker').hidden = true;
+  if (byId('hint-box')) byId('hint-box').classList.remove('is-near');
+  if (typeof updateChapterChecks === 'function') updateChapterChecks();
+  menuSnapshot = null;
+  hideMenu();
+  if (typeof startTheme === 'function') startTheme({ fadeMs: 400 });
+  if (typeof showSearchPage === 'function') showSearchPage(i);
+  return true;
+}
+
+function finishChapterReplay() {
+  chapterReplay = null;
+  if (typeof stopFoundFilm === 'function') stopFoundFilm();
+  if (typeof stopLiftoff === 'function') stopLiftoff({ immediate: true });
+  if (typeof stopEnding === 'function') stopEnding();
+  if (typeof pauseBgm === 'function') pauseBgm(true);
+  if (typeof closeQuiz === 'function') closeQuiz();
+  if (typeof clearFlightInput === 'function') clearFlightInput();
+  Object.assign(run, { mode: 'ready', next: 0, time: 0, camera: false, explore: false, sessionStarted: false });
+  introPhase = 'story';
+  introStep = 0;
+  if (typeof setIntroTitleMode === 'function') setIntroTitleMode(false);
+  if (byId('intro')) byId('intro').hidden = true;
+  if (byId('overlay')) byId('overlay').hidden = true;
+  if (byId('ending')) byId('ending').hidden = true;
+  if (typeof openMenu === 'function') openMenu();
+  showMenuPanel('load');
+  paintLoadPage();
+  if (typeof startTheme === 'function') startTheme({ fadeMs: 400 });
+}
+
+function onChapterFound(index) {
+  if (typeof markChapterUnlocked === 'function') markChapterUnlocked(index);
+  if (isChapterReplay()) {
+    finishChapterReplay();
+    return true;
+  }
+  return false;
 }
 
 function sessionInProgress() {
@@ -1853,6 +2030,7 @@ function loadSlot(index) {
   const store = readSaveStore();
   const data = store.slots[index];
   if (!data) return false;
+  chapterReplay = null;
   lastSaveSlot = index;
   store.lastSlot = index;
   writeSaveStore(store);
@@ -1862,6 +2040,7 @@ function loadSlot(index) {
 }
 
 function canAutosave() {
+  if (isChapterReplay()) return false;
   if (!sessionInProgress() || (run && run.explore)) return false;
   const mode = run && run.mode;
   return mode === 'flying' || mode === 'section' || mode === 'found' || mode === 'quiz';
@@ -1903,12 +2082,15 @@ function paintMenuSlots(action) {
 function showMenuPanel(name) {
   hideMenuConfirm();
   setMenuStatus('');
+  setChapterTip(false);
   const home = byId('menu-home');
   const slots = byId('menu-slots');
+  const loadPage = byId('menu-load-page');
   const back = byId('menu-slots-back');
   if (home) home.hidden = name !== 'home';
   if (slots) slots.hidden = name !== 'slots';
-  if (back) back.hidden = name !== 'slots';
+  if (loadPage) loadPage.hidden = name !== 'load';
+  if (back) back.hidden = name !== 'slots' && name !== 'load';
 }
 
 function refreshMenuHome() {
@@ -1963,6 +2145,7 @@ function openTitleMenu() {
 }
 
 function resetInMemoryGame() {
+  chapterReplay = null;
   if (typeof closeQuiz === 'function') closeQuiz();
   if (typeof stopLiftoff === 'function') stopLiftoff({ immediate: true });
   if (typeof stopFoundFilm === 'function') stopFoundFilm();
@@ -2021,6 +2204,7 @@ function resolveMenuConfirm(ok) {
     setMenuStatus(ok ? '已儲存進度' : '儲存失敗，請再試一次', ok ? 'ok' : 'warn');
   }
   else if (kind === 'load') loadSlot(slot);
+  else if (kind === 'replay') startChapterReplay(slot);
 }
 
 function handleMenuKey(event) {
@@ -2065,8 +2249,8 @@ function bindMenu() {
   });
   if (load) load.addEventListener('click', () => {
     menuSlotAction = 'load';
-    showMenuPanel('slots');
-    paintMenuSlots('load');
+    showMenuPanel('load');
+    paintLoadPage();
   });
   if (save) save.addEventListener('click', () => {
     if (!sessionInProgress()) return;
@@ -2089,6 +2273,31 @@ function bindMenu() {
       if (btn.disabled) return;
       const index = Number(btn.dataset.slot);
       if (menuSlotAction === 'save' || menuSlotAction === 'load') askMenuConfirm(menuSlotAction, index);
+    });
+  });
+  const loadSlots = typeof document !== 'undefined' && document.querySelectorAll
+    ? document.querySelectorAll('#menu-load-slots .menu-load-slot')
+    : [];
+  loadSlots.forEach(btn => {
+    btn.addEventListener('click', () => {
+      if (btn.disabled) return;
+      const index = Number(btn.dataset.slot);
+      askMenuConfirm('load', index);
+    });
+  });
+  const chapterBtns = typeof document !== 'undefined' && document.querySelectorAll
+    ? document.querySelectorAll('#menu .menu-chapter')
+    : [];
+  chapterBtns.forEach(btn => {
+    btn.addEventListener('click', () => {
+      const index = Number(btn.dataset.chapter);
+      if (!hasFinishedChapter(index)) {
+        setChapterTip(true);
+        return;
+      }
+      setChapterTip(false);
+      if (sessionInProgress()) askMenuConfirm('replay', index);
+      else startChapterReplay(index);
     });
   });
 }
@@ -2166,6 +2375,7 @@ function startFlight(explore = false) {
 }
 
 function retryMission() {
+  chapterReplay = null;
   if (typeof resetBalloonGame === 'function') resetBalloonGame();
   if (typeof stopLiftoff === 'function') stopLiftoff({ immediate: true });
   if (typeof pauseBgm === 'function') pauseBgm(true);
@@ -2670,6 +2880,7 @@ function arriveAtStation() {
   if (run.mode !== 'flying' || run.explore) return;
   if (typeof chapterUnlocked === 'function' && !chapterUnlocked(run.next)) return;
   clearFlightInput();
+  if (typeof onChapterFound === 'function' && onChapterFound(run.next)) return;
   if (typeof scheduleAutosave === 'function') scheduleAutosave();
   // Completing the last mission should play ending.mp4 immediately, not a found still.
   if (run.next >= LAST_ROUTE_INDEX) {
