@@ -211,6 +211,7 @@ const HK = (() => {
       uniform vec3 eye, rightAxis, upAxis, forwardAxis;
       uniform vec2 lens;
       varying ${vary} vec2 vUv;
+      varying ${vary} vec3 vWorld;
       varying ${vary} float depth;
       void main() {
         vec3 delta = position - eye;
@@ -218,6 +219,7 @@ const HK = (() => {
         gl_Position = vec4(dot(delta,rightAxis)*lens.x, dot(delta,upAxis)*lens.y,
                            depth*1.00005-0.4, depth);
         vUv = uv;
+        vWorld = position;
       }`));
     gl.attachShader(program, shader(gl, gl.FRAGMENT_SHADER, `
       #ifdef GL_FRAGMENT_PRECISION_HIGH
@@ -226,13 +228,26 @@ const HK = (() => {
       precision mediump float;
       #endif
       varying ${vary} vec2 vUv;
+      varying ${vary} vec3 vWorld;
       varying ${vary} float depth;
       uniform sampler2D photo;
-      uniform float hasPhoto;
+      uniform float hasPhoto, time;
       uniform vec4 photoTransform;
-      uniform vec3 fallbackColour;
+      uniform vec3 fallbackColour, eye;
       void main() {
         vec3 colour = hasPhoto > 0.5 ? texture2D(photo, vUv * photoTransform.xy + photoTransform.zw).rgb : fallbackColour;
+        float seaMask = (1.0 - smoothstep(0.05, 0.75, vWorld.y)) * (1.0 - smoothstep(1400.0, 3200.0, depth));
+        if (seaMask > 0.01) {
+          vec2 wp = vWorld.xz * 0.042;
+          float w1 = sin(wp.x * 1.3 + time * 1.45 + cos(wp.y * 0.9 - time * 0.9));
+          float w2 = cos(wp.y * 1.7 - time * 1.2 + sin(wp.x * 1.1 + time * 0.8));
+          vec3 n = normalize(vec3((w1 - w2) * 0.055, 1.0, (w1 + w2) * 0.055));
+          vec3 viewDir = normalize(eye - vWorld);
+          vec3 sunDir = normalize(vec3(0.38, 0.62, 0.42));
+          float spec = pow(max(0.0, dot(reflect(-sunDir, n), viewDir)), 36.0);
+          float fresnel = pow(1.0 - max(0.0, dot(n, viewDir)), 3.0);
+          colour += (vec3(1.0, 0.95, 0.82) * spec * 0.48 + vec3(0.14, 0.34, 0.42) * fresnel * 0.22) * seaMask;
+        }
         float haze = min(0.55, 1.0-exp(-max(0.0,depth)*0.00008));
         gl_FragColor = vec4(mix(colour, vec3(0.69,0.84,0.81), haze), 1.0);
       }`));
@@ -252,7 +267,7 @@ const HK = (() => {
       ? 'highp' : 'mediump';
     const program = createProgram(gl, vary);
     const uniforms = hkEntries(
-      ['eye', 'rightAxis', 'upAxis', 'forwardAxis', 'lens', 'photo', 'hasPhoto', 'fallbackColour', 'photoTransform']
+      ['eye', 'rightAxis', 'upAxis', 'forwardAxis', 'lens', 'photo', 'hasPhoto', 'fallbackColour', 'photoTransform', 'time']
         .map(name => [name, gl.getUniformLocation(program, name)])
     );
     const aPos = gl.getAttribLocation(program, 'position');
@@ -571,13 +586,14 @@ const HK = (() => {
       pump();
     }
 
-    function draw(camera) {
+    function draw(camera, seconds) {
       gl.useProgram(program);
       gl.uniform3fv(uniforms.eye, camera.eye);
       gl.uniform3fv(uniforms.rightAxis, camera.right);
       gl.uniform3fv(uniforms.upAxis, camera.up);
       gl.uniform3fv(uniforms.forwardAxis, camera.forward);
       gl.uniform2f(uniforms.lens, camera.fx, camera.fy);
+      gl.uniform1f(uniforms.time, seconds || 0);
       gl.uniform1i(uniforms.photo, 0);
       gl.enableVertexAttribArray(aPos);
       gl.enableVertexAttribArray(aUv);

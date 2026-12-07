@@ -3,7 +3,7 @@
 function gameEntries(entries) { const result = {}; for (const pair of entries) result[pair[0]] = pair[1]; return result; }
 const LOW_POWER = !!window.GAME_LOW_POWER;
 if (window.__startup) window.__startup('webgl', '正在建立直升機 3D 畫面（' + (LOW_POWER ? '手機省資源' : '標準') + '）', false);
-const GAME_BUILD = window.GAME_BUILD || 's1-20261130-1410';
+const GAME_BUILD = window.GAME_BUILD || 's1-20261207-1440';
 // Diagnostic switches are explicit and independent of map loading/flight logic.
 // showDock restores the obsolete synthetic platform ONLY for identification.
 const renderQuery = new URLSearchParams(location.search);
@@ -233,7 +233,8 @@ function loadGameScript(file) {
   });
   return lazyScripts[file];
 }
-const craft = { x: 0, y: 4, z: 0, vx: 0, vy: 0, vz: 0, yaw: 0 };
+const craft = { x: 0, y: 4, z: 0, vx: 0, vy: 0, vz: 0, yaw: 0, yawRate: 0, pitch: 0, roll: 0, bobPhase: 0 };
+const camState = { yaw: 0, pitch: -0.27, roll: 0, setback: 22, lift: 7, fy: 1.52, initialized: false };
 const keys = new Set();
 const pointers = new Map();
 const buttons = [...document.querySelectorAll('[data-key]')];
@@ -340,8 +341,20 @@ function placeCraft(place, explore) {
     y: startY,
     z: pos.z,
     vx: 0, vy: 0, vz: 0,
-    yaw: place.yaw == null ? 0 : place.yaw
+    yaw: place.yaw == null ? 0 : place.yaw,
+    yawRate: 0,
+    pitch: 0,
+    roll: 0,
+    bobPhase: 0
   });
+  camState.yaw = craft.yaw;
+  camState.pitch = -0.27;
+  camState.roll = 0;
+  camState.setback = 22;
+  camState.lift = 7;
+  camState.fy = 1.52;
+  camState.initialized = true;
+  if (typeof FlightAudio !== 'undefined') FlightAudio.resetTargetCue();
 }
 
 
@@ -834,7 +847,176 @@ function applyMute(muted, persist) {
   if (btn) btn.setAttribute('aria-pressed', muted ? 'true' : 'false');
   if (persist) writeMutedPreference(!!muted);
   syncMuteButton();
+  if (typeof FlightAudio !== 'undefined') FlightAudio.syncMute();
 }
+
+const FlightAudio = (() => {
+  let ctx = null, master = null, rotorGain = null, rotorLfo = null, windFilter = null, windGain = null;
+  let unlocked = false, suspended = false, lastNearAt = -999, wasNearTarget = false;
+
+  function ensureContext() {
+    if (ctx) return ctx;
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return null;
+    try {
+      ctx = new AC();
+      master = ctx.createGain();
+      master.gain.value = isMuted() ? 0 : 0.85;
+      master.connect(ctx.destination);
+
+      // Continuous helicopter rotor thump + wind rush (kept subtle under BGM).
+      const bufSize = ctx.sampleRate * 2;
+      const noiseBuf = ctx.createBuffer(1, bufSize, ctx.sampleRate);
+      const data = noiseBuf.getChannelData(0);
+      for (let i = 0; i < bufSize; i++) data[i] = Math.random() * 2 - 1;
+
+      const rotorNoise = ctx.createBufferSource();
+      rotorNoise.buffer = noiseBuf;
+      rotorNoise.loop = true;
+      const rotorFilter = ctx.createBiquadFilter();
+      rotorFilter.type = 'lowpass';
+      rotorFilter.frequency.value = 135;
+      rotorFilter.Q.value = 2.4;
+
+      const rotorAmp = ctx.createGain();
+      rotorAmp.gain.value = 0.45;
+      rotorLfo = ctx.createOscillator();
+      rotorLfo.type = 'sine';
+      rotorLfo.frequency.value = 14.2;
+      const lfoDepth = ctx.createGain();
+      lfoDepth.gain.value = 0.35;
+      rotorLfo.connect(lfoDepth);
+      lfoDepth.connect(rotorAmp.gain);
+
+      rotorGain = ctx.createGain();
+      rotorGain.gain.value = 0;
+      rotorNoise.connect(rotorFilter);
+      rotorFilter.connect(rotorAmp);
+      rotorAmp.connect(rotorGain);
+      rotorGain.connect(master);
+
+      const windSrc = ctx.createBufferSource();
+      windSrc.buffer = noiseBuf;
+      windSrc.loop = true;
+      windFilter = ctx.createBiquadFilter();
+      windFilter.type = 'bandpass';
+      windFilter.frequency.value = 420;
+      windFilter.Q.value = 0.9;
+      windGain = ctx.createGain();
+      windGain.gain.value = 0;
+      windSrc.connect(windFilter);
+      windFilter.connect(windGain);
+      windGain.connect(master);
+
+      rotorNoise.start();
+      rotorLfo.start();
+      windSrc.start();
+    } catch (e) {
+      ctx = null;
+    }
+    return ctx;
+  }
+
+  function unlock() {
+    const c = ensureContext();
+    if (!c) return;
+    unlocked = true;
+    if (c.state === 'suspended' && !suspended) {
+      try { c.resume().catch(() => {}); } catch (e) {}
+    }
+  }
+
+  if (typeof window !== 'undefined') {
+    window.addEventListener('pointerdown', unlock, { passive: true });
+    window.addEventListener('keydown', unlock, { passive: true });
+    document.addEventListener('click', event => {
+      if (event.target && event.target.closest && event.target.closest('button')) playClick();
+    }, true);
+  }
+
+  function syncMute() {
+    if (!ctx || !master) return;
+    master.gain.setTargetAtTime(isMuted() || suspended ? 0 : 0.85, ctx.currentTime, 0.04);
+  }
+
+  function suspend() {
+    suspended = true;
+    syncMute();
+  }
+
+  function resume() {
+    suspended = false;
+    if (ctx && ctx.state === 'suspended' && unlocked) {
+      try { ctx.resume().catch(() => {}); } catch (e) {}
+    }
+    syncMute();
+  }
+
+  function updateRotor(flying, speedRatio, verticalRatio) {
+    if (!ctx || !rotorGain || !rotorLfo || !windGain || !windFilter) return;
+    const t = ctx.currentTime;
+    const active = flying && !suspended && !isMuted();
+    rotorGain.gain.setTargetAtTime(active ? (0.075 + speedRatio * 0.045) : 0, t, 0.14);
+    rotorLfo.frequency.setTargetAtTime(13.8 + speedRatio * 4.2 + Math.abs(verticalRatio) * 1.4, t, 0.12);
+    windGain.gain.setTargetAtTime(active ? (0.012 + speedRatio * 0.04) : 0, t, 0.16);
+    windFilter.frequency.setTargetAtTime(360 + speedRatio * 520, t, 0.16);
+  }
+
+  function tone(freq, startOffset, duration, type, peakGain, endFreq) {
+    if (!ctx || !master || isMuted() || suspended) return;
+    const t = ctx.currentTime + startOffset;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = type || 'sine';
+    osc.frequency.setValueAtTime(freq, t);
+    if (endFreq) osc.frequency.exponentialRampToValueAtTime(endFreq, t + duration);
+    gain.gain.setValueAtTime(0.0001, t);
+    gain.gain.exponentialRampToValueAtTime(peakGain, t + 0.015);
+    gain.gain.exponentialRampToValueAtTime(0.0001, t + duration);
+    osc.connect(gain);
+    gain.connect(master);
+    osc.start(t);
+    osc.stop(t + duration + 0.02);
+  }
+
+  function playClick() {
+    unlock();
+    tone(540, 0, 0.055, 'triangle', 0.06, 380);
+  }
+
+  function playTargetNear(nowSec) {
+    if (nowSec - lastNearAt < 12) return;
+    lastNearAt = nowSec;
+    tone(784, 0, 0.12, 'sine', 0.11);
+    tone(1046.5, 0.1, 0.22, 'sine', 0.12);
+  }
+
+  function playFound() {
+    [523.25, 659.25, 783.99, 1046.5].forEach((f, i) => tone(f, i * 0.09, 0.28, 'triangle', 0.14));
+  }
+
+  function playQuizOpen() {
+    tone(587.33, 0, 0.12, 'sine', 0.11);
+    tone(880, 0.09, 0.24, 'sine', 0.12);
+  }
+
+  function playQuizResult(ok) {
+    if (ok) {
+      [523.25, 659.25, 783.99].forEach((f, i) => tone(f, i * 0.07, 0.24, 'triangle', 0.13));
+    } else {
+      tone(280, 0, 0.16, 'sawtooth', 0.06, 220);
+      tone(210, 0.14, 0.24, 'sawtooth', 0.06, 165);
+    }
+  }
+
+  function resetTargetCue() { wasNearTarget = false; }
+  function checkTargetCue(near, nowSec) {
+    if (near && !wasNearTarget) playTargetNear(nowSec);
+    wasNearTarget = near;
+  }
+
+  return { syncMute, suspend, resume, updateRotor, playClick, playFound, playQuizOpen, playQuizResult, resetTargetCue, checkTargetCue };
+})();
 
 function toggleMute() {
   applyMute(!isMuted(), true);
@@ -1243,6 +1425,7 @@ function bindLiftoffAndBgm() {
 }
 
 function suspendGameAudio() {
+  if (typeof FlightAudio !== 'undefined') FlightAudio.suspend();
   const video = byId('liftoff-video');
   if (video && liftoffActive && typeof video.pause === 'function') {
     try { video.pause(); } catch (error) {}
@@ -1259,6 +1442,7 @@ function suspendGameAudio() {
 
 function resumeGameAudio() {
   if (typeof document !== "undefined" && document.hidden) return;
+  if (typeof FlightAudio !== 'undefined') FlightAudio.resume();
   if (liftoffActive) {
     const video = byId('liftoff-video');
     if (video && video.paused) tryPlayMedia(video);
@@ -2708,6 +2892,7 @@ function openBalloonQuiz() {
   balloon.armed = false;
   clearFlightInput();
   run.mode = 'quiz';
+  if (typeof FlightAudio !== 'undefined') FlightAudio.playQuizOpen();
   showQuizPhase('intro');
 }
 
@@ -2785,6 +2970,7 @@ function answerQuiz(choice) {
     if (typeof markQuizShown === 'function') markQuizShown(chap, quizCurrent.index);
     if (typeof refreshQuizDeck === 'function') refreshQuizDeck(chap);
   }
+  if (typeof FlightAudio !== 'undefined') FlightAudio.playQuizResult(ok);
   showQuizPhase(ok ? 'correct' : 'wrong');
 }
 
@@ -2857,7 +3043,11 @@ function update(dt) {
   run.time += dt;
   if (!run.explore && run.time >= MISSION_TIME_LIMIT) return finish(false);
   const axis = (positive, negative) => Number(active(positive)) - Number(active(negative));
-  craft.yaw += (Number(active('KeyR') || active('KeyE')) - Number(active('KeyQ'))) * dt * 1.7;
+  const yawInput = Number(active('KeyR') || active('KeyE')) - Number(active('KeyQ'));
+  const yawEase = 1 - Math.exp(-8.5 * dt);
+  craft.yawRate += (yawInput * 1.75 - craft.yawRate) * yawEase;
+  craft.yaw += craft.yawRate * dt;
+
   const forward = axis('KeyW', 'KeyS');
   const side = axis('KeyD', 'KeyA');
   const vertical = Number(active('KeyJ') || active('Space')) - Number(active('KeyM') || active('ShiftLeft') || active('ShiftRight') || active('KeyX'));
@@ -2874,9 +3064,43 @@ function update(dt) {
   craft.y = clamp(altitude, floor, HK.MAX_ALTITUDE);
   if (altitude !== craft.y) craft.vy = 0;
 
+  // Smooth helicopter attitude (pitch/roll) & hover bob for responsive flight feel.
+  const localFwd = craft.vx * sine + craft.vz * cosine;
+  const localSide = craft.vx * cosine - craft.vz * sine;
+  const targetPitch = -clamp(localFwd / 51, -1, 1) * 0.17 + clamp(craft.vy / 23, -1, 1) * 0.04;
+  const targetRoll = -clamp(localSide / 51, -1, 1) * 0.21 - clamp(craft.yawRate / 1.75, -1, 1) * 0.09;
+  const attEase = 1 - Math.exp(-7 * dt);
+  craft.pitch += (targetPitch - craft.pitch) * attEase;
+  craft.roll += (targetRoll - craft.roll) * attEase;
+  const horizSpeed = Math.hypot(craft.vx, craft.vz);
+  craft.bobPhase += dt * (2.2 + horizSpeed * 0.045);
+
+  // Dynamic chase camera state: subtle yaw lag, horizon bank, and speed-based FOV/setback.
+  if (!camState.initialized) {
+    camState.yaw = craft.yaw;
+    camState.initialized = true;
+  }
+  const yawDelta = Math.atan2(Math.sin(craft.yaw - camState.yaw), Math.cos(craft.yaw - camState.yaw));
+  camState.yaw += yawDelta * (1 - Math.exp(-7.5 * dt));
+  const speedRatio = clamp(horizSpeed / 51, 0, 1);
+  const camEase = 1 - Math.exp(-6 * dt);
+  const targetCamPitch = run.camera ? (-0.13 + craft.pitch * 0.42) : (-0.27 + craft.pitch * 0.24);
+  const targetCamRoll = run.camera ? (-craft.roll * 0.45) : (-craft.roll * 0.26);
+  const targetSetback = run.camera ? -2.4 : (22 + speedRatio * 2.8);
+  const targetLift = run.camera ? 0.2 : (7 + speedRatio * 0.45 - clamp(craft.vy / 23, -1, 1) * 0.85);
+  const targetFy = 1.52 + speedRatio * 0.09;
+  camState.pitch += (targetCamPitch - camState.pitch) * camEase;
+  camState.roll += (targetCamRoll - camState.roll) * camEase;
+  camState.setback += (targetSetback - camState.setback) * camEase;
+  camState.lift += (targetLift - camState.lift) * camEase;
+  camState.fy += (targetFy - camState.fy) * camEase;
+
   if (!run.explore) {
     const target = missionTarget();
-    const arrived = Math.hypot(craft.x - target.x, craft.z - target.z) <= 70;
+    const dist = Math.hypot(craft.x - target.x, craft.z - target.z);
+    const chapterOpen = typeof chapterUnlocked !== 'function' || chapterUnlocked(run.next);
+    if (typeof FlightAudio !== 'undefined') FlightAudio.checkTargetCue(chapterOpen && dist <= 300, run.time);
+    const arrived = dist <= 70;
     if (arrived) arriveAtStation();
     else if (typeof maybeTriggerBalloonQuiz === 'function') maybeTriggerBalloonQuiz();
   }
@@ -2886,6 +3110,7 @@ function arriveAtStation() {
   if (run.mode !== 'flying' || run.explore) return;
   if (typeof chapterUnlocked === 'function' && !chapterUnlocked(run.next)) return;
   clearFlightInput();
+  if (typeof FlightAudio !== 'undefined') FlightAudio.playFound();
   if (typeof onChapterFound === 'function' && onChapterFound(run.next)) return;
   if (typeof scheduleAutosave === 'function') scheduleAutosave();
   // Completing the last mission should play ending.mp4 immediately, not a found still.
@@ -3101,10 +3326,12 @@ function loadTexture(gl, url) {
 // Common body transform, used AFTER each original propeller's local spin.
 function droneModelBasis(state) {
   const sy = Math.sin(state.yaw), cy = Math.cos(state.yaw);
-  const forward = state.vx * sy + state.vz * cy;
-  const side = state.vx * cy - state.vz * sy;
-  const pitch = -clamp(forward / 51, -1, 1) * .10;
-  const roll = -clamp(side / 51, -1, 1) * .10;
+  const pitch = typeof state.pitch === 'number'
+    ? state.pitch
+    : -clamp((state.vx * sy + state.vz * cy) / 51, -1, 1) * .10;
+  const roll = typeof state.roll === 'number'
+    ? state.roll
+    : -clamp((state.vx * cy - state.vz * sy) / 51, -1, 1) * .10;
   const sx = Math.sin(pitch), cx = Math.cos(pitch), sz = Math.sin(roll), cz = Math.cos(roll);
   // R_y(yaw) * R_x(pitch) * R_z(roll), column-major for WebGL.
   return new Float32Array([
@@ -3260,7 +3487,8 @@ function createHeliRenderer(gl) {
       gl.uniform3fv(uniforms.upAxis, camera.up);
       gl.uniform3fv(uniforms.forwardAxis, camera.forward);
       gl.uniform2f(uniforms.lens, camera.fx, camera.fy);
-      gl.uniform3f(uniforms.modelPos, craft.x, craft.y, craft.z);
+      const hoverBob = run.mode === 'flying' ? Math.sin(craft.bobPhase || 0) * 0.18 : 0;
+      gl.uniform3f(uniforms.modelPos, craft.x, craft.y + hoverBob, craft.z);
       gl.uniformMatrix3fv(uniforms.modelBasis, false, droneModelBasis(craft));
       gl.uniform1f(uniforms.visualScale, visualScale);
       gl.activeTexture(gl.TEXTURE2);
@@ -3490,7 +3718,8 @@ function initializeRenderer() {
     varying ${varyingPrecision} vec3 shade, world;
     varying ${varyingPrecision} float depth;
     uniform sampler2D overviewPhoto, detailPhoto;
-    uniform float overviewReady, detailReady, photoSurface;
+    uniform float overviewReady, detailReady, photoSurface, time, alpha;
+    uniform vec3 eye;
     void main() {
       vec3 colour = shade;
       if (photoSurface > 0.5) {
@@ -3505,9 +3734,21 @@ function initializeRenderer() {
         float detailWeight = detailReady * smoothstep(0.0, 0.015, min(detailEdge.x, detailEdge.y));
         colour = mix(colour, texture2D(overviewPhoto, overviewUV).rgb, overviewWeight);
         colour = mix(colour, texture2D(detailPhoto, detailUV).rgb, detailWeight);
+        float seaMask = (1.0 - smoothstep(0.05, 0.75, world.y)) * (1.0 - smoothstep(1400.0, 3200.0, depth));
+        if (seaMask > 0.01) {
+          vec2 wp = world.xz * 0.042;
+          float w1 = sin(wp.x * 1.3 + time * 1.45 + cos(wp.y * 0.9 - time * 0.9));
+          float w2 = cos(wp.y * 1.7 - time * 1.2 + sin(wp.x * 1.1 + time * 0.8));
+          vec3 n = normalize(vec3((w1 - w2) * 0.055, 1.0, (w1 + w2) * 0.055));
+          vec3 viewDir = normalize(eye - world);
+          vec3 sunDir = normalize(vec3(0.38, 0.62, 0.42));
+          float spec = pow(max(0.0, dot(reflect(-sunDir, n), viewDir)), 36.0);
+          float fresnel = pow(1.0 - max(0.0, dot(n, viewDir)), 3.0);
+          colour += (vec3(1.0, 0.95, 0.82) * spec * 0.48 + vec3(0.14, 0.34, 0.42) * fresnel * 0.22) * seaMask;
+        }
       }
       float haze = 1.0-exp(-max(0.0,depth)*0.00023);
-      gl_FragColor = vec4(mix(colour,vec3(0.69,0.84,0.81),haze),1.0);
+      gl_FragColor = vec4(mix(colour,vec3(0.69,0.84,0.81),haze), alpha);
     }`));
   gl.linkProgram(program);
   if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw Error(gl.getProgramInfoLog(program));
@@ -3630,7 +3871,7 @@ function initializeRenderer() {
   }
 
   const uniforms = gameEntries(['eye','rightAxis','upAxis','forwardAxis','lens',
-    'overviewPhoto','detailPhoto','overviewReady','detailReady','photoSurface']
+    'overviewPhoto','detailPhoto','overviewReady','detailReady','photoSurface','time','alpha']
     .map(name => [name, gl.getUniformLocation(program, name)]));
   const position = gl.getAttribLocation(program, 'position');
   const colour = gl.getAttribLocation(program, 'colour');
@@ -3827,7 +4068,7 @@ function initializeRenderer() {
     }
     const offline = tiles.status.mode === 'offline';
     if (offline) ensureBakedLandscape();
-    if (run.mode !== 'ready' && !offline && !renderOptions.hideMap) tiles.draw(camera);
+    if (run.mode !== 'ready' && !offline && !renderOptions.hideMap) tiles.draw(camera, seconds);
     gl.useProgram(program);
     gl.enableVertexAttribArray(position);
     gl.enableVertexAttribArray(colour);
@@ -3836,6 +4077,8 @@ function initializeRenderer() {
     gl.uniform3fv(uniforms.upAxis, camera.up);
     gl.uniform3fv(uniforms.forwardAxis, camera.forward);
     gl.uniform2f(uniforms.lens, camera.fx, camera.fy);
+    gl.uniform1f(uniforms.time, seconds);
+    gl.uniform1f(uniforms.alpha, 1);
     const snapshot = tiles.progressSnapshot();
     const referenceVisible = run.mode !== 'ready' && !(offline && bakedReady) && (offline || snapshot.draw.topTriangles === 0);
     if (referenceVisible && !renderOptions.hideMap) {
@@ -3856,16 +4099,34 @@ function initializeRenderer() {
     }
     gl.uniform1f(uniforms.photoSurface, 0);
     const geometry = createObjects(seconds);
-    gl.bindBuffer(gl.ARRAY_BUFFER, objects);
-    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(geometry), gl.DYNAMIC_DRAW);
-    if (!renderOptions.hideObjects) draw(objects, geometry.length);
+    if (!renderOptions.hideObjects) {
+      if (geometry.opaque.length) {
+        gl.bindBuffer(gl.ARRAY_BUFFER, objects);
+        gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(geometry.opaque), gl.DYNAMIC_DRAW);
+        gl.uniform1f(uniforms.alpha, 1);
+        draw(objects, geometry.opaque.length);
+      }
+      if (geometry.translucent.length) {
+        gl.enable(gl.BLEND);
+        gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+        gl.depthMask(false);
+        for (const batch of geometry.translucent) {
+          gl.bindBuffer(gl.ARRAY_BUFFER, objects);
+          gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(batch.verts), gl.DYNAMIC_DRAW);
+          gl.uniform1f(uniforms.alpha, batch.alpha);
+          draw(objects, batch.verts.length);
+        }
+        gl.depthMask(true);
+        gl.disable(gl.BLEND);
+      }
+    }
     if (heliRenderer && !renderOptions.hideDrone) heliRenderer.draw(camera, seconds);
     if (typeof balloonRenderer !== 'undefined' && balloonRenderer) balloonRenderer.draw(camera, seconds);
     lastRenderFrame = {
       referenceVisible, mapVisible: !renderOptions.hideMap, offlineLandscape: offline && bakedReady && !renderOptions.hideMap,
       objectsDrawn: !renderOptions.hideObjects, droneDrawn: !!heliRenderer && !renderOptions.hideDrone,
       balloonDrawn: typeof balloonRenderer !== 'undefined' && !!balloonRenderer && typeof balloon !== 'undefined' && balloon.visible,
-      objectVertices: renderOptions.hideObjects ? 0 : geometry.length / 6,
+      objectVertices: renderOptions.hideObjects ? 0 : (geometry.opaque.length + geometry.translucent.reduce((s, b) => s + b.verts.length, 0)) / 6,
       eye: camera.eye.slice(), forward: camera.forward.slice()
     };
   };
@@ -3928,38 +4189,104 @@ function createLandscape() {
 
 function createObjects(seconds) {
   const out = [];
-  // The old game invented a 62 x 64 m concrete box at world origin, y=0..2,
-  // with two pale strips. It is not surveyed dock geometry. Terrarium cuts
-  // through that flat box, leaving two grey polygons on top of the aerial
-  // photograph. Remove it by default; the mission target remains unchanged.
+  const translucent = [];
   if (renderOptions.showDock) {
     box(out,0,1,0,62,2,64,renderOptions.objectTint ? [1,0,1] : [.48,.54,.49]);
     for (const x of [-27,27]) box(out,x,2.08,0,1,.15,55,
       renderOptions.objectTint ? [1,1,0] : [.77,.78,.63]);
   }
   const dockVertices = out.length / 6;
-  const target = missionTarget();
-  const finishing = run.next === LAST_ROUTE_INDEX;
-  const angleToCraft = bearing(target,craft);
-  // Keep the complete low-altitude ring above a flat surface (30 - 22 = 8 m).
-  const radius = 22;
-  const centreY = target.y; // Same live 30 m AGL target as marker and distance gates.
-  const stripe = 3.5;
-  const showRing = run.mode === 'flying' && !run.explore && distance(craft, target) <= 300 && (typeof chapterUnlocked !== 'function' || chapterUnlocked(run.next));
-  if (showRing) {
-    function ringPoint(angle, r) {
-      const lateral = Math.cos(angle)*r;
-      return [target.x+lateral*Math.cos(angleToCraft),centreY+Math.sin(angle)*r,
-         target.z-lateral*Math.sin(angleToCraft)];
-    }
-    for (let i=0;i<48;i++) {
-      const a = i*Math.PI/24, b = (i+.86)*Math.PI/24;
-      quad(out,ringPoint(a,radius-stripe),ringPoint(a,radius),
-        ringPoint(b,radius),ringPoint(b,radius-stripe),renderOptions.objectTint ? [0,1,1] : finishing?[.33,.96,.55]:[1,.65,.18]);
+
+  // Soft helicopter ground shadow for clear altitude/depth perception.
+  if (run.mode === 'flying' && !run.camera) {
+    const groundY = surfaceHeight(craft.x, craft.z);
+    const agl = Math.max(0, craft.y - groundY);
+    if (agl < 260) {
+      const shadowAlpha = clamp(0.36 * (1 - agl / 260), 0.05, 0.36);
+      const shadowR = 6.5 + agl * 0.045;
+      const sy = groundY + 0.35;
+      const sv = [];
+      const segs = 16;
+      for (let i = 0; i < segs; i++) {
+        const a = (i / segs) * Math.PI * 2;
+        const b = ((i + 1) / segs) * Math.PI * 2;
+        triangle(
+          sv,
+          [craft.x, sy, craft.z],
+          [craft.x + Math.cos(a) * shadowR, sy, craft.z + Math.sin(a) * shadowR],
+          [craft.x + Math.cos(b) * shadowR, sy, craft.z + Math.sin(b) * shadowR],
+          [0.03, 0.07, 0.10]
+        );
+      }
+      translucent.push({ alpha: shadowAlpha, verts: sv });
     }
   }
-  lastObjectCounts = { dockVertices, missionVertices: out.length / 6 - dockVertices };
-  return out;
+
+  const target = missionTarget();
+  const finishing = run.next === LAST_ROUTE_INDEX;
+  const distToTarget = distance(craft, target);
+  const chapterOpen = typeof chapterUnlocked !== 'function' || chapterUnlocked(run.next);
+  const inBeaconRange = run.mode === 'flying' && !run.explore && chapterOpen && distToTarget <= 600;
+  const showRing = inBeaconRange && distToTarget <= 300;
+  const ringCol = renderOptions.objectTint ? [0,1,1] : finishing ? [.33,.96,.55] : [1,.68,.18];
+
+  // Subtle vertical light pillar within 600m so unlocked targets are easier to spot visually.
+  if (inBeaconRange) {
+    const pulse = 0.72 + 0.28 * Math.sin((seconds || 0) * 3.4);
+    const proximity = clamp(1 - (distToTarget - 80) / 520, 0.25, 1);
+    const pillarVerts = [];
+    const baseY = Math.max(0, target.y - 28);
+    const topY = target.y + 135;
+    const pr = 3.2 + (1 - proximity) * 2.5;
+    const segs = 8;
+    for (let i = 0; i < segs; i++) {
+      const a = (i / segs) * Math.PI * 2 + (seconds || 0) * 0.5;
+      const b = ((i + 1) / segs) * Math.PI * 2 + (seconds || 0) * 0.5;
+      quad(
+        pillarVerts,
+        [target.x + Math.cos(a) * pr, baseY, target.z + Math.sin(a) * pr],
+        [target.x + Math.cos(b) * pr, baseY, target.z + Math.sin(b) * pr],
+        [target.x + Math.cos(b) * (pr * 0.45), topY, target.z + Math.sin(b) * (pr * 0.45)],
+        [target.x + Math.cos(a) * (pr * 0.45), topY, target.z + Math.sin(a) * (pr * 0.45)],
+        ringCol
+      );
+    }
+    translucent.push({ alpha: 0.16 * pulse * proximity, verts: pillarVerts });
+  }
+
+  if (showRing) {
+    const angleToCraft = bearing(target, craft);
+    const bob = Math.sin((seconds || 0) * 2.6) * 1.1;
+    const radius = 22 + Math.sin((seconds || 0) * 4.2) * 0.9;
+    const centreY = target.y + bob;
+    const stripe = 3.2;
+    const spin = (seconds || 0) * 1.1;
+    function ringPoint(angle, r) {
+      const lateral = Math.cos(angle) * r;
+      return [
+        target.x + lateral * Math.cos(angleToCraft),
+        centreY + Math.sin(angle) * r,
+        target.z - lateral * Math.sin(angleToCraft)
+      ];
+    }
+    for (let i = 0; i < 48; i++) {
+      const a = spin + i * Math.PI / 24, b = spin + (i + .82) * Math.PI / 24;
+      quad(out, ringPoint(a, radius - stripe), ringPoint(a, radius),
+        ringPoint(b, radius), ringPoint(b, radius - stripe), ringCol);
+    }
+    // Counter-rotating inner accent ring.
+    const innerCol = finishing ? [.75, 1, .84] : [1, .92, .52];
+    const innerVerts = [];
+    for (let i = 0; i < 24; i++) {
+      const a = -spin * 1.5 + i * Math.PI / 12, b = -spin * 1.5 + (i + .6) * Math.PI / 12;
+      quad(innerVerts, ringPoint(a, 13.5), ringPoint(a, 15.2),
+        ringPoint(b, 15.2), ringPoint(b, 13.5), innerCol);
+    }
+    translucent.push({ alpha: 0.72, verts: innerVerts });
+  }
+  const transCount = translucent.reduce((s, b) => s + b.verts.length, 0);
+  lastObjectCounts = { dockVertices, missionVertices: (out.length + transCount) / 6 - dockVertices };
+  return { opaque: out, translucent };
 }
 
 const chart = document.createElement('canvas');
@@ -4033,20 +4360,24 @@ function drawMap() {
 }
 
 function cameraView() {
-  const yaw = run.mode === 'ready' ? -.72 : craft.yaw;
-  const sine = Math.sin(yaw), cosine = Math.cos(yaw);
-  const pitch = run.mode === 'ready' ? -.27 : run.camera ? -.13 : -.27;
-  const horizontal = Math.cos(pitch), vertical = Math.sin(pitch);
   const ready = run.mode === 'ready';
-  const setback = ready ? 460 : run.camera ? -2.4 : 22;
-  const lift = ready ? 190 : run.camera ? .2 : 7;
-  const fy = 1.52;
+  const yaw = ready ? -.72 : (camState.initialized ? camState.yaw : craft.yaw);
+  const sine = Math.sin(yaw), cosine = Math.cos(yaw);
+  const pitch = ready ? -.27 : camState.pitch;
+  const horizontal = Math.cos(pitch), vertical = Math.sin(pitch);
+  const setback = ready ? 460 : camState.setback;
+  const lift = ready ? 190 : camState.lift;
+  const fy = ready ? 1.52 : camState.fy;
+  const roll = ready ? 0 : camState.roll;
+  const cr = Math.cos(roll), sr = Math.sin(roll);
+  const r0x = cosine, r0y = 0, r0z = -sine;
+  const u0x = -sine * vertical, u0y = horizontal, u0z = -cosine * vertical;
   return {
-    eye: [craft.x-sine*setback,craft.y+lift,craft.z-cosine*setback],
-    right: [cosine,0,-sine],
-    up: [-sine*vertical,horizontal,-cosine*vertical],
-    forward: [sine*horizontal,vertical,cosine*horizontal],
-    fx: Math.min(fy*canvas.height/canvas.width,2.3), fy
+    eye: [craft.x - sine * setback, craft.y + lift, craft.z - cosine * setback],
+    right: [r0x * cr + u0x * sr, r0y * cr + u0y * sr, r0z * cr + u0z * sr],
+    up: [-r0x * sr + u0x * cr, -r0y * sr + u0y * cr, -r0z * sr + u0z * cr],
+    forward: [sine * horizontal, vertical, cosine * horizontal],
+    fx: Math.min(fy * canvas.height / canvas.width, 2.3), fy
   };
 }
 
@@ -4118,6 +4449,10 @@ try {
       if (contextLost) { previous = now; requestAnimationFrame(frame); return; }
       update(clamp((now-previous)/1000,0,.05));
       previous = now;
+      if (typeof FlightAudio !== 'undefined') {
+        const isFlying = run.mode === 'flying' && !(typeof menuVisible === 'function' && menuVisible());
+        FlightAudio.updateRotor(isFlying, clamp(Math.hypot(craft.vx, craft.vz) / 51, 0, 1), clamp(craft.vy / 23, -1, 1));
+      }
       const camera = cameraView();
       render(camera,now/1000);
       drawHud(camera,now/1000);
