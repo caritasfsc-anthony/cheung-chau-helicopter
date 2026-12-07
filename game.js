@@ -3,7 +3,7 @@
 function gameEntries(entries) { const result = {}; for (const pair of entries) result[pair[0]] = pair[1]; return result; }
 const LOW_POWER = !!window.GAME_LOW_POWER;
 if (window.__startup) window.__startup('webgl', '正在建立直升機 3D 畫面（' + (LOW_POWER ? '手機省資源' : '標準') + '）', false);
-const GAME_BUILD = window.GAME_BUILD || 's1-20261207-1440';
+const GAME_BUILD = window.GAME_BUILD || 's1-20261207-1555';
 // Diagnostic switches are explicit and independent of map loading/flight logic.
 // showDock restores the obsolete synthetic platform ONLY for identification.
 const renderQuery = new URLSearchParams(location.search);
@@ -2131,6 +2131,21 @@ function applySavePayload(data) {
     craft.vx = num(data.craft.vx, 0);
     craft.vy = num(data.craft.vy, 0);
     craft.vz = num(data.craft.vz, 0);
+    // Attitude/camera extras are not persisted; clear leftovers from the live session
+    // so a mid-turn load cannot keep spinning or leave the chase cam skewed.
+    craft.yawRate = 0;
+    craft.pitch = 0;
+    craft.roll = 0;
+    craft.bobPhase = 0;
+    if (typeof camState !== 'undefined') {
+      camState.yaw = craft.yaw;
+      camState.pitch = -0.27;
+      camState.roll = 0;
+      camState.setback = 22;
+      camState.lift = 7;
+      camState.fy = 1.52;
+      camState.initialized = true;
+    }
   }
   if (data.balloon && data.balloon.visible) {
     balloon.x = Number(data.balloon.x) || 0;
@@ -3043,10 +3058,12 @@ function update(dt) {
   run.time += dt;
   if (!run.explore && run.time >= MISSION_TIME_LIMIT) return finish(false);
   const axis = (positive, negative) => Number(active(positive)) - Number(active(negative));
+  // Heading turns instantly (same feel as pre-s1-20261207). yawRate is only for
+  // visual bank — the old yawEase inertia kept spinning after key release and,
+  // with camera yaw lag, made later long legs (esp. 第三關 小螢／東北石縫) feel uncontrollable.
   const yawInput = Number(active('KeyR') || active('KeyE')) - Number(active('KeyQ'));
-  const yawEase = 1 - Math.exp(-8.5 * dt);
-  craft.yawRate += (yawInput * 1.75 - craft.yawRate) * yawEase;
-  craft.yaw += craft.yawRate * dt;
+  craft.yaw += yawInput * dt * 1.7;
+  craft.yawRate = yawInput * 1.75;
 
   const forward = axis('KeyW', 'KeyS');
   const side = axis('KeyD', 'KeyA');
@@ -3075,13 +3092,10 @@ function update(dt) {
   const horizSpeed = Math.hypot(craft.vx, craft.vz);
   craft.bobPhase += dt * (2.2 + horizSpeed * 0.045);
 
-  // Dynamic chase camera state: subtle yaw lag, horizon bank, and speed-based FOV/setback.
-  if (!camState.initialized) {
-    camState.yaw = craft.yaw;
-    camState.initialized = true;
-  }
-  const yawDelta = Math.atan2(Math.sin(craft.yaw - camState.yaw), Math.cos(craft.yaw - camState.yaw));
-  camState.yaw += yawDelta * (1 - Math.exp(-7.5 * dt));
+  // Chase camera: keep yaw locked to craft heading so W/A/S/D match the view.
+  // Pitch/roll/setback/FOV still ease for polish without breaking steering.
+  if (!camState.initialized) camState.initialized = true;
+  camState.yaw = craft.yaw;
   const speedRatio = clamp(horizSpeed / 51, 0, 1);
   const camEase = 1 - Math.exp(-6 * dt);
   const targetCamPitch = run.camera ? (-0.13 + craft.pitch * 0.42) : (-0.27 + craft.pitch * 0.24);
