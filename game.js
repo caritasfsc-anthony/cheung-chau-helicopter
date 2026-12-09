@@ -492,9 +492,10 @@ function setIntroStatus(message) {
   }
 }
 
-function setIntroTitleMode(on) {
+function setIntroTitleMode(on, phase) {
   const node = byId('intro');
   if (node && node.classList) node.classList.toggle('is-title', !!on);
+  if (node && node.dataset) node.dataset.phase = on ? 'title' : (phase || introPhase || 'story');
 }
 
 function showIntro(step) {
@@ -504,7 +505,7 @@ function showIntro(step) {
   if (typeof stopFoundFilm === 'function') stopFoundFilm();
   introPhase = 'story';
   introStep = step;
-  setIntroTitleMode(step === 0);
+  setIntroTitleMode(step === 0, 'story');
   window.__introPendingStart = false;
   const page = INTRO_PAGES[step];
   art.src = page.src + '?v=' + GAME_BUILD;
@@ -527,7 +528,7 @@ function showTutorial(step) {
   if (typeof stopFoundFilm === 'function') stopFoundFilm();
   introPhase = 'tutorial';
   introStep = step;
-  setIntroTitleMode(false);
+  setIntroTitleMode(false, 'tutorial');
   window.__introPendingStart = false;
   art.src = page.src + '?v=' + GAME_BUILD;
   art.alt = page.alt;
@@ -553,7 +554,7 @@ function showSearchPage(index) {
   if (!node || !art || !section) return;
   if (typeof stopFoundFilm === 'function') stopFoundFilm();
   introPhase = 'search';
-  setIntroTitleMode(false);
+  setIntroTitleMode(false, 'search');
   window.__introPendingStart = false;
   art.src = section.search + '?v=' + GAME_BUILD;
   art.alt = section.searchAlt;
@@ -733,7 +734,7 @@ function showBridgePage(sectionIndex, pageIndex) {
   if (!node || !art || !page) return;
   if (typeof stopFoundFilm === 'function') stopFoundFilm();
   introPhase = 'bridge';
-  setIntroTitleMode(false);
+  setIntroTitleMode(false, 'bridge');
   bridgeStep = pageIndex;
   window.__introPendingStart = false;
   art.src = page.src + '?v=' + GAME_BUILD;
@@ -2612,18 +2613,44 @@ function finish(success) {
   if (typeof pauseTheme === 'function') pauseTheme(true);
   stopEnding();
   if (byId('intro')) byId('intro').hidden = true;
-  byId('overlay').hidden = false;
-  byId('title').textContent = success ? '考察完成' : '考察中斷';
+  const overlay = byId('overlay');
+  if (overlay) {
+    overlay.hidden = false;
+    overlay.classList.add('is-result');
+    overlay.classList.toggle('is-success', !!success);
+    overlay.classList.toggle('is-fail', !success);
+  }
+  const badge = byId('result-badge');
+  if (badge) {
+    badge.hidden = false;
+    badge.textContent = success ? '★ 長洲海岸地貌考察大成功 ★' : '⚡ 直升機電量耗盡';
+  }
+  const roster = byId('result-roster');
+  if (roster) {
+    roster.hidden = false;
+    const rescuedCount = success ? route.length : Math.min(route.length, run.next);
+    roster.querySelectorAll('.result-member').forEach((el, idx) => {
+      el.classList.toggle('is-rescued', idx < rescuedCount);
+    });
+  }
+  byId('title').textContent = success ? '考察完成！' : '考察中斷';
   byId('briefing').textContent = success
-    ? '已找到莫博士、金剛仔、小螢同斑班長，亦尋回小螢銀包。'
-    : '電量耗盡。可以再試一次。';
+    ? '恭喜你成功帶領團隊安全尋回莫博士、金剛仔、小螢、斑班長及小螢銀包，完成今次長洲海岸地貌考察之旅！'
+    : '電量耗盡，考察暫時中斷。不妨多飛近熱氣球答題補充能量，再挑戰一次！';
   start.textContent = '再飛一次';
   start.disabled = start.dataset.unlocked !== '1';
   if (byId('startup-status')) byId('startup-status').hidden = true;
   if (byId('startup-retry')) byId('startup-retry').hidden = true;
   if (byId('start-help')) byId('start-help').hidden = true;
   if (byId('explore')) byId('explore').hidden = true;
-  if (byId('title-home')) byId('title-home').hidden = false;
+  if (byId('title-home')) {
+    byId('title-home').textContent = '返回主選單';
+    byId('title-home').hidden = false;
+  }
+  if (typeof FlightAudio !== 'undefined') {
+    if (success) FlightAudio.playFound();
+    else FlightAudio.playQuizResult(false);
+  }
   start.focus();
 }
 
@@ -4481,6 +4508,20 @@ try {
   }
   window.addEventListener('visibilitychange', () => { previous = performance.now(); });
   requestAnimationFrame(frame);
+  if (window.GAME_DEBUG) {
+    const pv = renderQuery.get('preview');
+    if (pv === 'win' || pv === 'fail') {
+      setTimeout(() => {
+        if (pv === 'fail') run.next = 2;
+        finish(pv === 'win');
+      }, 150);
+    } else if (pv === 'quiz' && typeof showQuizPhase === 'function') {
+      setTimeout(() => {
+        if (byId('intro')) byId('intro').hidden = true;
+        showQuizPhase('intro');
+      }, 150);
+    }
+  }
 } catch (error) {
   console.error(error);
   const stage = !gl ? 'webgl-context' : (typeof HK === 'undefined' ? 'hk-map-script' : 'initializeRenderer');
